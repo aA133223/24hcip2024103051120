@@ -159,3 +159,17 @@ $env:PYTHONPATH = $P
 | `chat:rl:<nick>:<sha1(content)>` | String | `1` | `EX 120` | 不需要重建 |
 | `chat:archive:queue` | List | 待归档消息 JSON | 不过期 | 不能，是丢失窗口的来源 |
 | `chat:archive:pending` | Hash | `idem_key` → 消息 JSON（在途批次） | 不过期 | 不能，Worker 重启后重放 |
+
+## 9. 常见问题排查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 启动 MySQL 报端口占用 | 本机 3306 已被系统 MySQL 服务占用 | 本项目固定用 3308；若仍冲突，同步修改 `scripts/my-3308.ini` 与 `.env` 的 `MYSQL_PORT` |
+| Redis 连接失败 | 6380 未启动或端口不一致 | 先执行 `scripts/start_services.ps1`，确认 `.env` 中 `REDIS_PORT=6380` |
+| 发送成功但翻页提示"稍后再试" | 归档 Worker 未启动，消息还在 Redis 归档队列 | 另开终端执行 `python -m app.archive_worker` |
+| 历史查询返回 503 | MySQL 不可用 | 恢复 MySQL 后 Worker 自动追平，页面横幅消失 |
+| 登录后被跳回登录页 | 会话过期（30 分钟）或 Redis 被清空 | 重新登录；若昵称集合与热窗口也丢失，先跑 `rebuild_redis.py` 再跑 `consistency_check.py` |
+| 页面提示"昵称已被占用" | 昵称集合中已存在该昵称 | 换昵称；若确认无人使用，用 `consistency_check.py` 核对账号表与昵称集合 |
+| PowerShell 5 执行脚本中文乱码或报错 | 无 BOM 的 UTF-8 脚本被按 GBK 解析 | 脚本统一保存为 UTF-8 BOM（项目内脚本已处理） |
+| `git push` 报 `Failed to connect to github.com:443` | 本机 git 不走系统代理 | 推送时加 `-c http.proxy=http://127.0.0.1:10808` |
+| 缺少 `.env` | 未从模板复制 | `Copy-Item .env.example .env`，并把 `SECRET_KEY` 换成随机值 |
