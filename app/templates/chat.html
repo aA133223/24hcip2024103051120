@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}聊天室 - {{ nickname }}{% endblock %}
+{% block body %}
+<div class="chat-wrap">
+  <section class="panel">
+    <h2>最近消息</h2>
+    <ul class="msg-list" id="msg-list">
+      {% for m in messages %}
+      <li class="msg-item">
+        <div class="meta"><span class="nick">{{ m.nickname }}</span> · <span class="time">{{ m.sent_at }}</span></div>
+        <div class="content">{{ m.content }}</div>
+      </li>
+      {% else %}
+      <li class="msg-item"><div class="content">暂无消息</div></li>
+      {% endfor %}
+    </ul>
+    <form class="send-form" id="send-form">
+      <textarea id="content" maxlength="{{ max_len }}" placeholder="输入消息，单条不超过 {{ max_len }} 字"></textarea>
+      <button type="submit">发送</button>
+    </form>
+    <p class="tip" id="tip"></p>
+  </section>
+
+  <aside class="panel">
+    <h2>在线用户（<span id="online-count">{{ online|length }}</span>）</h2>
+    <ul class="online-list" id="online-list">
+      {% for n in online %}<li>{{ n }}</li>{% endfor %}
+    </ul>
+    <div class="toolbar">
+      <span class="spacer"></span>
+      <a href="/logout"><button class="secondary" type="button">退出</button></a>
+    </div>
+    <p class="tip">当前昵称：{{ nickname }}</p>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

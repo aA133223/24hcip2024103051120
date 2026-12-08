@@ -8,8 +8,10 @@ def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
 
-    from app.views import auth
+    from app.views import api, auth, chat
 
     app.register_blueprint(auth.bp)
+    app.register_blueprint(chat.bp)
+    app.register_blueprint(api.bp)
 
     return app

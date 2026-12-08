@@ -7,7 +7,7 @@ import secrets
 
 from app.config import Config
 from app.db import redis_client
-from app.services import keys, persistence_service
+from app.services import chat_service, keys, persistence_service
 from app.services.errors import NicknameTaken, ServiceError
 
 
@@ -63,7 +63,7 @@ def resolve_token(token):
 
 
 def logout(token, ip=""):
-    """登出：删除会话令牌并写审计，返回被登出的昵称。"""
+    """登出：删除会话令牌、清理在线状态并写审计，返回被登出的昵称。"""
     if not token:
         return None
     r = _r()
@@ -72,6 +72,7 @@ def logout(token, ip=""):
     if nickname is None:
         return None
     r.delete(key)
+    chat_service.clear_presence(nickname)
     try:
         persistence_service.write_audit(nickname, "logout", ip)
     except Exception:
