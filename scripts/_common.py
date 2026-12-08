@@ -1,20 +1,25 @@
-"""验收脚本公共工具：登录、发送、查询、等待归档、清理测试数据。
+"""验收脚本公共工具：登录、发送、查询、等待归档、进程与数据库启停、清理测试数据。
 
 脚本不是视图层，允许直接访问存储客户端用于核对与清理。
 """
 
+import json
 import os
+import subprocess
+import sys
 import time
 
 import requests
 
 from app.config import Config
+from app.db import mysql as mysql_db
 from app.db import redis_client
 from app.db.mysql import get_conn
 from app.services import keys
 
 BASE = "http://127.0.0.1:{}".format(Config.FLASK_PORT)
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MYSQL_PORT = Config.MYSQL_PORT
 
 
 def redis_conn():
@@ -66,6 +71,110 @@ def wait_archived(nickname, expected, timeout=15.0):
         time.sleep(0.2)
         count = mysql_count(nickname)
     return count
+
+
+def count_in_db(nickname):
+    """某昵称在 MySQL 中已归档的消息条数。"""
+    return mysql_count(nickname)
+
+
+def wait_count(nickname, expected, timeout=30.0):
+    """等待某昵称的归档条数达到 expected。"""
+    return wait_archived(nickname, expected, timeout)
+
+
+# ---------- 进程与数据库启停（故障实验用） ----------
+
+
+def port_pids(port):
+    out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True).stdout
+    pids = set()
+    for line in out.splitlines():
+        if "LISTENING" not in line:
+            continue
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].endswith(":{}".format(port)):
+            pids.add(int(parts[-1]))
+    return sorted(pids)
+
+
+def worker_pids():
+    """找出正在运行的归档 Worker 进程。"""
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" "
+        "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress",
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    text = out.stdout.strip()
+    if not text:
+        return []
+    data = json.loads(text)
+    if isinstance(data, dict):
+        data = [data]
+    return [
+        int(item["ProcessId"])
+        for item in data
+        if item.get("CommandLine") and "app.archive_worker" in item["CommandLine"]
+    ]
+
+
+def kill_workers():
+    pids = worker_pids()
+    for pid in pids:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+    if pids:
+        time.sleep(1)
+    return pids
+
+
+def start_worker():
+    """以子进程方式启动归档 Worker（测试结束后由沙箱回收）。"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = PROJECT_ROOT
+    return subprocess.Popen(
+        [sys.executable, "-m", "app.archive_worker"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def stop_mysql():
+    """停止本项目端口上的便携 MySQL（不影响系统 MySQL80 服务）。"""
+    pids = port_pids(MYSQL_PORT)
+    for pid in pids:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+    if pids:
+        time.sleep(2)
+    return pids
+
+
+def start_mysql(timeout=60):
+    """重新启动便携 MySQL 并等待可用。"""
+    subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-File",
+            os.path.join(PROJECT_ROOT, "scripts", "start_services.ps1"),
+            "-ProjectRoot",
+            PROJECT_ROOT,
+        ],
+        capture_output=True,
+    )
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if mysql_db.ping():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+# ---------- 清理 ----------
 
 
 def cleanup(nickname, clear_hot=True):

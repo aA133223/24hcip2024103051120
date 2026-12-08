@@ -56,6 +56,9 @@ def _write(r, messages):
     if not messages:
         return
     persistence_service.archive_messages(messages)
+    # MySQL 不可用期间登录的账号可能未落库，归档时幂等补写，保证两库可对账
+    for nickname in {m["nickname"] for m in messages}:
+        persistence_service.upsert_account(nickname)
     r.hdel(keys.ARCHIVE_PENDING, *[m["idem_key"] for m in messages])
 
 

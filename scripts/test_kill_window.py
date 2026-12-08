@@ -5,14 +5,21 @@
 阶段 3：模拟 Redis 崩溃导致归档队列与在途批次丢失，量化真正的丢失条数与时间窗上界。
 """
 
-import json
-import os
-import subprocess
 import sys
 import time
 import uuid
 
-from _common import PROJECT_ROOT, cleanup, new_session, query, redis_conn, report, send
+from _common import (
+    cleanup,
+    count_in_db,
+    kill_workers,
+    new_session,
+    redis_conn,
+    report,
+    send,
+    start_worker,
+    wait_count,
+)
 from app.config import Config
 from app.db.mysql import get_conn
 from app.services import keys
@@ -21,64 +28,6 @@ NICK = "kill_tester"
 PHASE1_COUNT = 50
 PHASE2_COUNT = 2000
 PHASE3_COUNT = 50
-
-
-def worker_pids():
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-Command",
-        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" "
-        "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress",
-    ]
-    out = subprocess.run(cmd, capture_output=True, text=True)
-    text = out.stdout.strip()
-    if not text:
-        return []
-    data = json.loads(text)
-    if isinstance(data, dict):
-        data = [data]
-    return [
-        int(item["ProcessId"])
-        for item in data
-        if item.get("CommandLine") and "app.archive_worker" in item["CommandLine"]
-    ]
-
-
-def kill_workers():
-    pids = worker_pids()
-    for pid in pids:
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-    if pids:
-        time.sleep(1)
-    return pids
-
-
-def start_worker():
-    env = dict(os.environ)
-    env["PYTHONPATH"] = PROJECT_ROOT
-    return subprocess.Popen(
-        [sys.executable, "-m", "app.archive_worker"],
-        cwd=PROJECT_ROOT,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
-def count_in_db():
-    return query("SELECT COUNT(*) AS c FROM message WHERE nickname = %s", (NICK,))[0][
-        "c"
-    ]
-
-
-def wait_count(expected, timeout):
-    deadline = time.time() + timeout
-    count = count_in_db()
-    while count < expected and time.time() < deadline:
-        time.sleep(0.2)
-        count = count_in_db()
-    return count
 
 
 def measure_batch_write(size):
@@ -108,10 +57,10 @@ def main():
         for i in range(PHASE1_COUNT):
             send(session, "kill-p1-{:03d}".format(i))
         queue_len = r.llen(keys.ARCHIVE_QUEUE)
-        db_before = count_in_db()
+        db_before = count_in_db(NICK)
 
         start_worker()
-        db_after = wait_count(PHASE1_COUNT, 20)
+        db_after = wait_count(NICK, PHASE1_COUNT, 20)
         ok1 = report(
             "归档中断后补写",
             queue_len == PHASE1_COUNT and db_before == 0 and db_after == PHASE1_COUNT,
@@ -126,7 +75,7 @@ def main():
         )
 
         # 阶段 2：消费积压途中被杀，验证在途批次可补写
-        baseline = count_in_db()
+        baseline = count_in_db(NICK)
         kill_workers()
         for i in range(PHASE2_COUNT):
             send(session, "kill-p2-{:04d}".format(i))
@@ -141,11 +90,11 @@ def main():
 
         queue_len = r.llen(keys.ARCHIVE_QUEUE)
         pending = r.hlen(keys.ARCHIVE_PENDING)
-        db_mid = count_in_db() - baseline
+        db_mid = count_in_db(NICK) - baseline
         accounted = db_mid + queue_len + pending
 
         start_worker()
-        db_final = wait_count(baseline + PHASE2_COUNT, 60) - baseline
+        db_final = wait_count(NICK, baseline + PHASE2_COUNT, 60) - baseline
         ok2 = report(
             "进程被杀后在途批次可补写",
             db_final == PHASE2_COUNT and accounted == PHASE2_COUNT,
@@ -161,7 +110,7 @@ def main():
         )
 
         # 阶段 3：模拟 Redis 崩溃，队列与在途批次丢失
-        baseline = count_in_db()
+        baseline = count_in_db(NICK)
         kill_workers()
         for i in range(PHASE3_COUNT):
             send(session, "kill-p3-{:03d}".format(i))
@@ -170,7 +119,7 @@ def main():
 
         start_worker()
         time.sleep(1)
-        db_phase3 = count_in_db() - baseline
+        db_phase3 = count_in_db(NICK) - baseline
         lost = PHASE3_COUNT - db_phase3
         batch_ms = measure_batch_write(Config.ARCHIVE_BATCH)
         window_ms = int(Config.ARCHIVE_INTERVAL * 1000) + batch_ms

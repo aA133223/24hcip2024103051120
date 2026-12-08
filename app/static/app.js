@@ -8,6 +8,7 @@
   var historyBtn = document.getElementById("history-btn");
   var historyList = document.getElementById("history-list");
   var historyTip = document.getElementById("history-tip");
+  var banner = document.getElementById("banner");
 
   var oldestHotIdem = null;
   var historyCursor = null;
@@ -62,6 +63,19 @@
     });
   }
 
+  function renderDegraded(text) {
+    if (!banner) {
+      return;
+    }
+    if (text) {
+      banner.textContent = text;
+      banner.style.display = "block";
+    } else {
+      banner.textContent = "";
+      banner.style.display = "none";
+    }
+  }
+
   function poll() {
     fetch("/api/messages")
       .then(function (res) {
@@ -77,6 +91,7 @@
         }
         renderMessages(data.messages);
         renderOnline(data.online);
+        renderDegraded(data.degraded);
       })
       .catch(function () {
         tip.textContent = "网络异常，稍后自动重试";

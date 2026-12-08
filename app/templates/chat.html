@@ -3,6 +3,7 @@
 {% block body %}
 <div class="chat-wrap">
   <section class="panel">
+    <p class="banner" id="banner" {% if not degraded %}style="display:none"{% endif %}>{{ degraded or "" }}</p>
     <h2>最近消息</h2>
     <ul class="msg-list" id="msg-list">
       {% for m in messages %}
