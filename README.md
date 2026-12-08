@@ -32,12 +32,22 @@
 ## 3. 目录结构
 
 ```
-app/            应用代码（db 存储客户端、services 服务层、views 视图层、templates、static）
-sql/01_schema.sql   建库建表脚本，可直接执行
-scripts/        启动/停止脚本、重建、对账、造数据与 12 个验收脚本
-docs/architecture.md  架构与数据架构说明
-run.py          Web 入口
+app/                     应用代码
+  config.py              环境变量与端口配置
+  db/                    存储客户端（mysql.py、redis_client.py）
+  services/              服务层（auth / chat / persistence / status、errors、keys）
+  views/                 视图层（auth.py、chat.py、api.py）
+  templates/  static/    页面模板与前端静态资源
+  archive_worker.py      归档 Worker 独立进程入口
+sql/01_schema.sql        建库建表脚本，可直接执行
+scripts/                 启停脚本、MySQL/Redis 配置、重建、对账、造数据与 12 个验收脚本
+docs/architecture.md     架构与数据架构说明
+run.py                   Web 入口
+requirements.txt         Python 依赖
+.env.example             环境变量模板
 ```
+
+不入库的本地内容（见 `.gitignore`）：`.env`、`.venv`、`.runtime` 便携运行时、`mysql-data/` 数据目录、`*.rdb` / `*.aof` 持久化文件与日志。
 
 ## 4. 运行步骤
 
