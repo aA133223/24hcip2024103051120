@@ -1,0 +1,28 @@
+# 虚拟环境
+.venv/
+venv/
+pipenv/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 环境变量与密钥
+.env
+
+# 日志与 Redis 持久化文件
+*.log
+*.rdb
+*.aof
+*.pid
+
+# 便携运行时与数据目录
+.runtime/
+runtime-data/
+mysql-data/
+
+# 测试导出数据
+scripts/out/
+*.csv
+*.dump
