@@ -46,6 +46,9 @@ def login(raw_nickname, ip=""):
     token = secrets.token_urlsafe(32)
     if not r.set(keys.session_key(token), nickname, ex=Config.SESSION_TTL, nx=True):
         raise ServiceError("令牌签发失败，请重试", status=500, code="token_issue_failed")
+
+    # 登录即视为进入聊天室：立即标记在线，后续由页面心跳续期
+    chat_service.heartbeat(nickname)
     return nickname, token
 
 

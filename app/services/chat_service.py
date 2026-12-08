@@ -143,12 +143,11 @@ def recent(limit=None):
     if not rows:
         return []
 
-    # rows 为 id 倒序（最新在前）；热窗口头部也要是最新，因此按最旧到最新依次 RPUSH
-    payloads = [
-        json.dumps(_row_to_message(row), ensure_ascii=False) for row in reversed(rows)
-    ]
+    # rows 为 id 倒序（最新在前）；RPUSH 的第一个元素落在列表头部，
+    # 因此按"最新在前"的顺序写入，热窗口头部即为最新消息。
+    payloads = [json.dumps(_row_to_message(row), ensure_ascii=False) for row in rows]
     r.eval(LUA_BACKFILL, 1, keys.HOT_WINDOW, *payloads)
-    return [json.loads(item) for item in payloads[::-1][:limit]]
+    return [json.loads(item) for item in payloads[:limit]]
 
 
 def heartbeat(nickname):
