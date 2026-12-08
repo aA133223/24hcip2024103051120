@@ -1,0 +1,122 @@
+# Redis 聊天室（项目一）
+
+基于 **MySQL 8.0 + Redis 5.0** 的小型内部聊天室：输入昵称即可进入，实时显示最近消息与在线人数，同一昵称短时间不能重复发送相同内容，内存中的数据量可控，更早的消息可以翻页查询，缓存或服务重启后历史不丢。
+
+## 1. 架构类型
+
+- **分层单体（Layered Monolith）**
+- **旁路缓存（Cache-Aside）**
+- **热冷分层存储（Hot-Cold Tiering）**
+
+| 层 | 代码位置 | 职责 | 禁止 |
+| --- | --- | --- | --- |
+| 视图层 | `app/views/`、`app/templates/` | 页面渲染、Cookie 下发与读取、表单校验提示 | 不得直接连接 Redis 或 MySQL |
+| 实时服务层 | `app/services/auth_service.py`、`chat_service.py` | 昵称占位、令牌签发与校验、热消息窗口读写、刷屏判定、在线集合与心跳 | 不落库、不做历史分页 |
+| 持久服务层 | `app/services/persistence_service.py` | 账号落库、消息归档、登录审计、历史分页 | 不参与毫秒级限流判定 |
+| 归档机制 | `app/archive_worker.py`（独立进程） | 把 Redis 新增消息批量、幂等写入 MySQL | 不修改热窗口内容 |
+| Redis 热区 | `chat:*` 六类以上 key | 当前会话、最近 200 条消息、在线状态、限流标记 | 不作唯一数据源 |
+| MySQL 冷区 | `account` / `message` / `audit_log` | 历史消息、账号、审计日志 | 不承担实时判定 |
+
+## 2. 数据架构说明
+
+- **读用旁路缓存**：先读 Redis 热窗口，未命中或为空才回源 MySQL；回填只写最近 200 条，绝不把全量历史灌回内存。
+- **写用写后异步落库**：发送请求只写 Redis（热窗口 + 归档队列）即返回成功，由归档 Worker 批量落 MySQL。收益是发送接口不等待磁盘写入；代价是允许丢失的时间窗（见第 6 节）。
+- **两库逻辑关联**：用昵称关联，不建外键、不做跨库 JOIN，消息表冗余存昵称。
+- **幂等键贯通**：幂等键在 Redis 消息体与 MySQL 唯一索引 `uk_idem` 中是同一个值，重复归档会被丢弃。
+- **原子性**：所有"判断 + 写入"都用单条命令完成（`SADD` 占位、`SET NX EX` 令牌与限流标记、`EVAL` 写窗口与取批），不存在先读后写。
+
+详细架构图、六条数据流向、表与 key 清单、一致性策略见 [docs/architecture.md](docs/architecture.md)。
+
+## 3. 目录结构
+
+```
+app/            应用代码（db 存储客户端、services 服务层、views 视图层、templates、static）
+sql/01_schema.sql   建库建表脚本，可直接执行
+scripts/        启动/停止脚本、重建、对账、造数据与 12 个验收脚本
+docs/architecture.md  架构与数据架构说明
+run.py          Web 入口
+```
+
+## 4. 运行步骤
+
+环境：Windows + PowerShell 5；项目自带便携运行时 `.runtime`（MySQL 8.0.44、Redis 5.0.14.1、Python 3.12），端口为 **MySQL 3308、Redis 6380、Web 5000**（避开本机 3306 的系统 MySQL 服务）。
+
+```powershell
+$P = "项目绝对路径\chatroom-v2"
+
+# 1) 首次：初始化 MySQL 数据目录（仅一次）
+& "$P\scripts\init_mysql.ps1" -ProjectRoot $P
+
+# 2) 启动 MySQL 与 Redis
+& "$P\scripts\start_services.ps1" -ProjectRoot $P
+
+# 3) 建库建表
+& "$P\.runtime\mysql\bin\mysql.exe" --host=127.0.0.1 --port=3308 --user=root --default-character-set=utf8mb4 -e "source $P/sql/01_schema.sql"
+
+# 4) 创建虚拟环境并安装依赖
+& "$P\.runtime\python312\python.exe" -m venv "$P\.venv"
+& "$P\.venv\Scripts\python.exe" -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r "$P\requirements.txt"
+
+# 5) 配置环境变量（.env 不入库）
+Copy-Item "$P\.env.example" "$P\.env"
+
+# 6) 启动 Web 与归档 Worker（两个终端）
+$env:PYTHONPATH = $P
+& "$P\.venv\Scripts\python.exe" "$P\run.py"
+& "$P\.venv\Scripts\python.exe" -m app.archive_worker
+```
+
+浏览器访问 <http://127.0.0.1:5000/login>。停止服务：`& "$P\scripts\stop_services.ps1" -ProjectRoot $P`。
+
+## 5. 验收脚本
+
+所有脚本都需要先启动 MySQL、Redis、Web 与归档 Worker，并设置 `$env:PYTHONPATH = $P`：
+
+```powershell
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_login_race.py"      # F1
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_session.py"         # F2
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_hot_window.py"      # F3
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_rate_limit.py"      # F4
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_online.py"          # F5
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_history_paging.py"  # F6
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_capacity.py"        # F7
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_concurrency_n1.py"  # N1
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_latency_n2.py"      # N2
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_archive_lag_n3.py"  # N3
+& "$P\.venv\Scripts\python.exe" "$P\scripts\rebuild_redis.py"        # N4 重建
+& "$P\.venv\Scripts\python.exe" "$P\scripts\consistency_check.py"    # N4 对账
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_kill_window.py"     # 丢失窗口
+& "$P\.venv\Scripts\python.exe" "$P\scripts\test_mysql_down.py"      # 故障分支
+```
+
+造数据：`& "$P\.venv\Scripts\python.exe" "$P\scripts\seed_messages.py" --nick seed_user --count 1000`
+
+## 6. 验收对照表（实测）
+
+| 编号 | 要求 | 实现 | 实测结果 |
+| --- | --- | --- | --- |
+| F1 | 昵称 1–32 字符，重复拒绝 | `SADD chat:nick:set` 原子占位 + 账号表唯一约束 | 并发 10 次：成功 1、拒绝 9、账号表 1 行 |
+| F2 | 30 分钟无操作重新登录 | `SET chat:session:<token> <nick> EX 1800 NX`，每次活动续期 | TTL=1800 秒；删除令牌后 `/chat` 返回 302 跳登录页 |
+| F3 | 首屏显示最近 20 条 | `LRANGE chat:msg:hot 0 19` | 造 30 条后首屏 20 条，含昵称/内容/时间，最新在前 |
+| F4 | 单条 ≤500 字；120 秒内重复内容被拒并提示剩余秒数 | `SET chat:rl:<nick>:<sha1> 1 NX EX 120` | 重复内容返回 429、剩余秒数 120；501 字返回 400；500 字放行 |
+| F5 | 在线人数与昵称列表，登出消失，10 分钟无活动离线 | `SADD` + `HSET` 心跳，Lua 定时清理 | 两个昵称同时在线；登出后消失；活跃时间超 600 秒被清理 |
+| F6 | 每页 20 条可向前翻，到最早一页有提示 | MySQL 主键游标分页 | 页大小 20/20/20/10，共 70 条，严格递减、不重不漏，末页 `reached_end=true` |
+| F7 | 热窗口 ≤200 条，更早只能查 MySQL | `LTRIM` 控长 + 历史分页 | 发 300 条后热窗口 200 条；历史翻 15 页共 300 条并到最早一页 |
+| N1 | 10 线程 × 10 轮并发正确性 | 原子命令 + 唯一索引 | 成功 100、限流命中 10、错误 0、归档 100 条 |
+| N2 | 发送 P95 ≤100ms 且不随历史量增长 | 请求只写 Redis | 累计前 P95=11.0ms；累计 1000 条后 P95=15.4ms（变化 4.4ms） |
+| N3 | 落地时延 ≤3 秒 | 归档 Worker 200ms 轮询、批量落库 | 最大 244.0ms、P95=219.5ms、平均 170.3ms |
+| N4 | 清空 Redis 后可恢复 | `rebuild_redis.py` + `consistency_check.py` | `FLUSHALL` 后重建，对账输出 `diff=0` |
+| 故障 | 归档中断、进程被杀 | 归档队列 + 在途批次 | 杀 Worker 后队列 50 条保留，重启追平丢失 0；被杀时在途批次可补写，最终丢失 0 |
+| 故障 | Redis 崩溃丢队列 | 队列与在途批次不持久化 | 丢失 50 条，时间窗上界 206ms（轮询 200ms + 单批落库 5.8ms） |
+| 故障 | MySQL 不可用 | 降级放行 + 页面提示 | 登录与发送仍成功，页面横幅提示，历史查询返回 503；恢复后归档追平且账号补写 |
+
+## 7. Trae 使用说明
+
+本项目代码、脚本与文档由 Trae（AI 编程助手）根据实训指导书生成，并在本机实际运行验收脚本后修正。过程中通过对话提出需求、逐条核对指导书约束、运行脚本并根据输出定位问题。实际发生过的修正包括：
+
+- 登录成功后未标记在线，导致在线列表为空，改为登录即写入在线集合与活跃时间。
+- 旁路缓存回填与重建脚本的 `RPUSH` 顺序写反，导致热窗口头部不是最新消息，改为按"最新在前"写入。
+- 便携 MySQL 初始化后只有 `root@localhost`，`skip-name-resolve` 使 127.0.0.1 无法匹配，去掉该参数。
+- PowerShell 5 读取无 BOM 的 UTF-8 脚本会按 GBK 解析，脚本统一加 UTF-8 BOM。
+
+提交信息由 AI 生成后按实际改动修订；`.env`、`.venv`、`.runtime`、数据目录均已在 `.gitignore` 中排除。
