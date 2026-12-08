@@ -1,9 +1,9 @@
-"""视图层：JSON 接口（消息轮询、发送、在线列表）。只调服务层。"""
+"""视图层：JSON 接口（消息轮询、发送、在线列表、历史翻页）。只调服务层。"""
 
 from flask import Blueprint, jsonify, request
 
 from app.config import Config
-from app.services import auth_service, chat_service
+from app.services import auth_service, chat_service, persistence_service
 from app.services.errors import ServiceError
 
 bp = Blueprint("api", __name__, url_prefix="/api")
@@ -69,3 +69,47 @@ def online():
 
     members = chat_service.online_snapshot()
     return jsonify({"ok": True, "online": members, "online_count": len(members)})
+
+
+@bp.route("/history", methods=["GET"])
+def history():
+    """历史翻页：只走 MySQL，按主键游标向前翻，每页 PAGE_SIZE 条。"""
+    try:
+        _current_nickname()
+    except ServiceError as exc:
+        return _error(exc)
+
+    before = request.args.get("before", type=int)
+    before_idem = request.args.get("before_idem")
+    if before is None and before_idem:
+        before = persistence_service.message_id_by_idem(before_idem)
+        if before is None:
+            # 热窗口最旧一条尚未归档，暂不翻页，避免与首屏重复
+            return jsonify(
+                {
+                    "ok": True,
+                    "messages": [],
+                    "pending": True,
+                    "reached_end": False,
+                    "next_before": None,
+                }
+            )
+
+    rows = persistence_service.history_before(before, Config.PAGE_SIZE)
+    oldest = persistence_service.oldest_message_id()
+    items = []
+    for row in rows:
+        item = persistence_service.format_message_row(row)
+        item["id"] = row["id"]
+        items.append(item)
+
+    reached_end = (not items) or (oldest is not None and items[-1]["id"] <= oldest)
+    return jsonify(
+        {
+            "ok": True,
+            "messages": items,
+            "pending": False,
+            "reached_end": reached_end,
+            "next_before": items[-1]["id"] if items else None,
+        }
+    )

@@ -52,3 +52,57 @@ def recent_messages(limit):
         with conn.cursor() as cur:
             cur.execute(sql, (limit,))
             return cur.fetchall()
+
+
+def archive_messages(messages):
+    """批量幂等归档：INSERT IGNORE 依赖 uk_idem 丢弃重复归档。"""
+    if not messages:
+        return 0
+    sql = (
+        "INSERT IGNORE INTO message (idem_key, nickname, content, sent_at) "
+        "VALUES (%s, %s, %s, %s)"
+    )
+    rows = [
+        (m["idem_key"], m["nickname"], m["content"], m["sent_at"]) for m in messages
+    ]
+    with transaction() as conn:
+        with conn.cursor() as cur:
+            return cur.executemany(sql, rows)
+
+
+def history_before(before_id, limit):
+    """历史分页：按主键游标（keyset）向前翻，只走 MySQL，不走缓存。"""
+    if before_id:
+        sql = (
+            "SELECT id, idem_key, nickname, content, sent_at FROM message "
+            "WHERE id < %s ORDER BY id DESC LIMIT %s"
+        )
+        params = (before_id, limit)
+    else:
+        sql = (
+            "SELECT id, idem_key, nickname, content, sent_at FROM message "
+            "ORDER BY id DESC LIMIT %s"
+        )
+        params = (limit,)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+
+def oldest_message_id():
+    """最早一条消息的 id，用于判定"已到最早一页"。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT MIN(id) AS min_id FROM message")
+            row = cur.fetchone()
+    return row["min_id"] if row else None
+
+
+def message_id_by_idem(idem_key):
+    """按幂等键反查消息序号，用于从热窗口最旧一条衔接到历史分页。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM message WHERE idem_key = %s", (idem_key,))
+            row = cur.fetchone()
+    return row["id"] if row else None
