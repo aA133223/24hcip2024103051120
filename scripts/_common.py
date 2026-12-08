@@ -177,6 +177,34 @@ def start_mysql(timeout=60):
 # ---------- 清理 ----------
 
 
+def _purge_archive(r, nickname):
+    """清掉归档队列与在途批次中属于该昵称的条目，避免 Worker 稍后把它们写回。"""
+    for raw in r.lrange(keys.ARCHIVE_QUEUE, 0, -1):
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        if msg.get("nickname") == nickname:
+            r.lrem(keys.ARCHIVE_QUEUE, 0, raw)
+
+    for field, raw in r.hgetall(keys.ARCHIVE_PENDING).items():
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        if msg.get("nickname") == nickname:
+            r.hdel(keys.ARCHIVE_PENDING, field)
+
+
+def _delete_rows(nickname):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM message WHERE nickname = %s", (nickname,))
+            cur.execute("DELETE FROM audit_log WHERE nickname = %s", (nickname,))
+            cur.execute("DELETE FROM account WHERE nickname = %s", (nickname,))
+        conn.commit()
+
+
 def cleanup(nickname, clear_hot=True):
     """清理某个测试昵称留下的数据，保持两库可对账。"""
     r = redis_conn()
@@ -189,12 +217,13 @@ def cleanup(nickname, clear_hot=True):
         # 热窗口整体丢弃，后续读取会按旁路缓存从 MySQL 回源重建
         r.delete(keys.HOT_WINDOW)
 
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM message WHERE nickname = %s", (nickname,))
-            cur.execute("DELETE FROM audit_log WHERE nickname = %s", (nickname,))
-            cur.execute("DELETE FROM account WHERE nickname = %s", (nickname,))
-        conn.commit()
+    # 归档队列与在途批次可能仍在被 Worker 消费，先清一次再删库，
+    # 稍等片刻后再清一次并重删，覆盖"清理时正好有一批在途"的情况。
+    _purge_archive(r, nickname)
+    _delete_rows(nickname)
+    time.sleep(0.5)
+    _purge_archive(r, nickname)
+    _delete_rows(nickname)
 
 
 def report(name, passed, detail=""):

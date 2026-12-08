@@ -53,7 +53,8 @@ def main():
 
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT id FROM message WHERE nickname = %s", (NICK,))
+                # 历史分页返回全部昵称的消息，因此与库内全部消息比对
+                cur.execute("SELECT id FROM message")
                 db_ids = [row["id"] for row in cur.fetchall()]
             conn.commit()
         no_missing = set(ids) == set(db_ids)
