@@ -132,3 +132,30 @@ $env:PYTHONPATH = $P
 - PowerShell 5 读取无 BOM 的 UTF-8 脚本会按 GBK 解析，脚本统一加 UTF-8 BOM。
 
 提交信息由 AI 生成后按实际改动修订；`.env`、`.venv`、`.runtime`、数据目录均已在 `.gitignore` 中排除。
+
+## 8. 数据模型速查
+
+完整说明见 [docs/architecture.md](docs/architecture.md) 第 5、6 节。
+
+### 8.1 MySQL 三张表
+
+| 表 | 关键字段 | 约束与索引 | 用途 |
+| --- | --- | --- | --- |
+| `account` | `id`、`nickname`、`status`、`created_at`、`last_login_at` | `UNIQUE KEY uk_nickname (nickname)` | 昵称唯一性的最终裁决 |
+| `message` | `id`、`idem_key`、`nickname`、`content`、`sent_at`、`archived_at` | `UNIQUE KEY uk_idem (idem_key)`、`KEY idx_sent_at (sent_at)`、`KEY idx_nick_seq (nickname, id)` | 历史消息冷区，只由归档 Worker 写入 |
+| `audit_log` | `id`、`nickname`、`action`（login/logout）、`ip`、`created_at` | `KEY idx_nick_time (nickname, created_at)` | 登录与登出留痕 |
+
+### 8.2 Redis 八类 key
+
+统一前缀 `chat:`，全部登记在 `app/services/keys.py`，禁止在别处拼字符串。
+
+| key | 类型 | 内容 | 过期策略 | 能否重建 |
+| --- | --- | --- | --- | --- |
+| `chat:nick:set` | Set | 已占用昵称 | 不过期 | 能，从 `account` 全量重建 |
+| `chat:session:<token>` | String | 昵称 | `EX 1800`，每次活动续期 | 不能，需重新登录 |
+| `chat:msg:hot` | List | 最近消息 JSON（含 `idem_key`） | 不过期，`LTRIM` 控长 200 | 能，从 `message` 最近 200 条重建 |
+| `chat:online:set` | Set | 在线昵称 | 定时清理（10 分钟） | 不能，重新登录即可 |
+| `chat:online:last` | Hash | 昵称 → 最近活跃时间戳 | 定时清理（10 分钟） | 不能，重新心跳即可 |
+| `chat:rl:<nick>:<sha1(content)>` | String | `1` | `EX 120` | 不需要重建 |
+| `chat:archive:queue` | List | 待归档消息 JSON | 不过期 | 不能，是丢失窗口的来源 |
+| `chat:archive:pending` | Hash | `idem_key` → 消息 JSON（在途批次） | 不过期 | 不能，Worker 重启后重放 |
